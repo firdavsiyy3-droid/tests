@@ -1,0 +1,173 @@
+<!DOCTYPE html>
+<html lang="uz">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Konstitutsiya kuni — Blits test</title>
+<style>
+:root{--bg:#f5f7fb;--card:#fff;--tx:#14213d;--mu:#5b6478;--ac:#1b4fd8;--bd:#d9dfec}
+@media(prefers-color-scheme:dark){:root{--bg:#0e1424;--card:#18213a;--tx:#eef1fa;--mu:#9aa5c2;--ac:#6c93ff;--bd:#2b3658}}
+*{box-sizing:border-box}html,body{margin:0;min-height:100%}
+body{background:var(--bg);color:var(--tx);font-family:system-ui,-apple-system,"Segoe UI",Roboto,sans-serif;display:flex;justify-content:center;padding:env(safe-area-inset-top,0) 0 env(safe-area-inset-bottom,0)}
+#app{width:100%;max-width:1100px;padding:20px;text-align:center}
+h1{font-size:clamp(24px,4vw,44px);margin:8px 0}h2{font-size:clamp(20px,3.2vw,36px);margin:12px 0}
+.mu{color:var(--mu)}.big{font-size:clamp(40px,8vw,96px);font-weight:700;color:var(--ac);margin:8px 0}
+.card{background:var(--card);border:1px solid var(--bd);border-radius:16px;padding:20px;margin:14px 0}
+button,input{font:inherit;color:inherit}
+button{background:var(--ac);color:#fff;border:0;border-radius:12px;padding:14px 22px;font-weight:600;cursor:pointer}
+button.opt{display:block;width:100%;background:var(--card);color:var(--tx);border:2px solid var(--bd);text-align:left;margin:10px 0;font-size:clamp(16px,2.4vw,26px);padding:16px 18px}
+button.opt:hover{border-color:var(--ac)}
+input{width:100%;max-width:420px;padding:14px;border-radius:12px;border:2px solid var(--bd);background:var(--card);margin:8px 0}
+#qr{display:inline-block;background:#fff;padding:14px;border-radius:12px;margin:10px 0}
+</style>
+</head>
+<body>
+<div id="app"><p class="mu">Yuklanmoqda…</p></div>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/qrcodejs/1.0.0/qrcode.min.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/peerjs@1.5.4/dist/peerjs.min.js"></script>
+<script>
+// ===== SAVOLLAR (o‘zgartirish mumkin): q = savol, o = variantlar, a = to‘g‘ri javob indeksi =====
+var QUICK=[
+ {q:"O‘zbekiston Respublikasi Konstitutsiyasi qaysi sanada qabul qilingan?",o:["1991-yil 1-sentabr","1992-yil 8-dekabr","1993-yil 8-dekabr","1995-yil 1-may"],a:1},
+ {q:"O‘zbekiston davlat ramzlari nechta?",o:["2 ta","3 ta","4 ta","5 ta"],a:1},
+ {q:"O‘zbekistonning davlat tili qaysi?",o:["Rus tili","Ingliz tili","O‘zbek tili","Tojik tili"],a:2}
+];
+var MAIN=[
+ {q:"Konstitutsiya qaysi yilda qabul qilingan?",o:["1990","1991","1992","1995"],a:2},
+ {q:"Konstitutsiya kuni qaysi sanada nishonlanadi?",o:["1-sentabr","8-dekabr","21-mart","9-may"],a:1},
+ {q:"O‘zbekistonning davlat tili qaysi?",o:["Rus tili","O‘zbek tili","Ingliz tili","Qoraqalpoq tili"],a:1},
+ {q:"O‘zbekiston poytaxti qaysi shahar?",o:["Samarqand","Buxoro","Toshkent","Andijon"],a:2},
+ {q:"Davlat bayrog‘ida nechta yulduz tasvirlangan?",o:["8 ta","10 ta","12 ta","14 ta"],a:2},
+ {q:"Davlat gerbida qaysi qush tasvirlangan?",o:["Burgut","Humo","Qirg‘iy","Laylak"],a:1},
+ {q:"Qonun chiqaruvchi oliy organ qaysi?",o:["Vazirlar Mahkamasi","Oliy Majlis","Konstitutsiyaviy sud","Markaziy bank"],a:1},
+ {q:"Saylov huquqi necha yoshdan boshlanadi?",o:["16","17","18","21"],a:2},
+ {q:"Konstitutsiyaning yangi tahriri qaysi yilda referendumda qabul qilindi?",o:["2017","2021","2023","2025"],a:2},
+ {q:"O‘zbekiston davlat ramzlari qaysilar?",o:["Bayroq, gerb, madhiya","Bayroq va gerb","Gerb va tanga","Madhiya va shior"],a:0}
+];
+var MAIN_SEC=300;
+// =========================================================================
+var P=new URLSearchParams(location.search),isAdmin=P.has('admin'),code=P.get('r')||'';
+var S={phase:'lobby',k:0},peer,conn,conns={},names={},got={},my={id:'',name:'',ak:-1},last='',ending=0,ready=0,lost=0,err='';
+var $=function(i){return document.getElementById(i)};
+function esc(s){return String(s==null?'':s).replace(/[&<>"']/g,function(c){return{'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]})}
+function fmt(s){return Math.floor(s/60)+':'+String(s%60).padStart(2,'0')}
+function qq(){return QUICK[((S.k||1)-1)%QUICK.length]}
+function opts(l,a){return l.map(function(t,i){return '<button class="opt" data-a="'+a+'" data-i="'+i+'">'+'ABCD'[i]+') '+esc(t)+'</button>'}).join('')}
+function nAns(){return Object.keys(got).filter(function(x){return x.indexOf(S.k+'_')===0}).length}
+
+// ---------- HOST (admin) ----------
+function snap(){return Object.assign({},S,{elapsed:S.mainStart?Math.floor((Date.now()-S.mainStart)/1000):0})}
+function bc(){render();for(var id in conns)if(conns[id].open)conns[id].send({t:'s',s:snap()})}
+function put(o){Object.assign(S,o);bc()}
+function hostInit(){
+ code=String(Math.floor(1000+Math.random()*9000));
+ peer=new Peer('konst-'+code);
+ peer.on('open',function(){ready=1;render()});
+ peer.on('error',function(e){if(e.type==='unavailable-id')hostInit();else{err=e.type;render()}});
+ peer.on('connection',function(c){
+  conns[c.peer]=c;
+  c.on('data',function(d){
+   if(d.t==='join'){names[c.peer]=String(d.name||'?').slice(0,30);c.send({t:'s',s:snap()});render()}
+   else if(d.t==='ans'&&S.phase==='quick'&&d.k===S.k&&!got[S.k+'_'+c.peer]){
+    got[S.k+'_'+c.peer]=1;
+    if(d.c===qq().a)put({phase:'winner',winnerId:c.peer,winnerName:names[c.peer]||'?'});else render();
+   }
+  });
+  c.on('close',function(){delete conns[c.peer];delete names[c.peer];render()});
+ });
+}
+
+// ---------- PLAYER ----------
+function playerInit(){
+ if(!code)return;
+ try{my.name=localStorage.getItem('kn')||''}catch(e){}
+ peer=new Peer();
+ peer.on('open',function(id){
+  my.id=id;conn=peer.connect('konst-'+code,{reliable:true});
+  conn.on('open',function(){lost=0;if(my.name)conn.send({t:'join',name:my.name});render()});
+  conn.on('data',function(d){if(d.t==='s'){S=d.s;S.ms=Date.now()-(S.elapsed||0)*1000;render()}});
+  conn.on('close',function(){lost=1;render()});
+ });
+ peer.on('error',function(e){err=e.type;render()});
+}
+
+// ---------- VIEWS ----------
+function render(){
+ var h=isAdmin?adminView():playerView();
+ if(h===last)return;last=h;$('app').innerHTML=h;
+ if($('qr'))drawQR();
+}
+function adminView(){
+ var p=S.phase,h='<h1>🏛️ Konstitutsiya kuni — Blits test</h1>';
+ if(err)return h+'<p>Xato: '+esc(err)+'. Sahifani yangilang.</p>';
+ if(!ready)return h+'<p class="mu">Ulanmoqda…</p>';
+ if(p==='lobby'){
+  return h+'<div class="card"><h2>Telefondan QR kodni skanerlang</h2><div id="qr"></div><p class="mu">Xona kodi: <b>'+code+'</b> · Qatnashchilar: <b id="cnt">0</b></p><button data-a="start">Testni boshlash</button></div>';
+ }
+ if(p==='quick'){
+  var q=qq();
+  return h+'<div class="card"><p class="mu">Tezkor savol — birinchi to‘g‘ri topgan asosiy testni ishlaydi</p><h2>'+esc(q.q)+'</h2>'+
+  q.o.map(function(t,i){return '<div class="card" style="font-size:clamp(16px,2.4vw,26px)">'+'ABCD'[i]+') '+esc(t)+'</div>'}).join('')+
+  '<p class="mu">Javob berganlar: <b id="ac">0</b></p><button data-a="next">Keyingi savol</button></div>';
+ }
+ if(p==='winner')return h+'<div class="card"><p class="mu">Birinchi bo‘lib topdi</p><div class="big">🏆 '+esc(S.winnerName)+'</div><p>Ekran oldiga chiqing. Asosiy test: 10 ta savol, 5 daqiqa.</p><button data-a="startmain">Asosiy testni boshlash</button></div>';
+ if(p==='main'){
+  var m=MAIN[S.mi]||MAIN[0];
+  return h+'<div class="big" id="timer">5:00</div><div class="card"><p class="mu">Ishlayapti: '+esc(S.winnerName)+' · Savol '+(S.mi+1)+' / '+MAIN.length+'</p><h2>'+esc(m.q)+'</h2>'+opts(m.o,'main')+'</div>';
+ }
+ return h+doneBox()+'<button data-a="reset">Qayta boshlash</button>';
+}
+function doneBox(){
+ var used=S.endAt&&S.mainStart?Math.round((S.endAt-S.mainStart)/1000):MAIN_SEC;
+ return '<div class="card"><p class="mu">Natija — '+esc(S.winnerName)+'</p><div class="big">'+(S.score||0)+' / '+MAIN.length+'</div><p class="mu">Sarflangan vaqt: '+fmt(Math.min(used,MAIN_SEC))+'</p></div>';
+}
+function playerView(){
+ var p=S.phase,h='<h2>🏛️ Konstitutsiya kuni</h2>';
+ if(!code)return h+'<p class="mu">Monitordagi QR kodni skanerlang.</p>';
+ if(err)return h+'<p>Ulanib bo‘lmadi ('+esc(err)+'). Sahifani yangilang.</p>';
+ if(lost)return h+'<p>Aloqa uzildi. Sahifani yangilang.</p>';
+ if(!conn||!conn.open)return h+'<p class="mu">Ulanmoqda…</p>';
+ if(!my.name)return h+'<div class="card"><p>Ismingizni kiriting</p><input id="nm" maxlength="30" placeholder="Ism Familiya"><br><button data-a="join">Qo‘shilish</button></div>';
+ if(p==='lobby')return h+'<div class="card"><p>Salom, <b>'+esc(my.name)+'</b>!</p><p class="mu">Admin testni boshlashini kuting…</p></div>';
+ if(p==='quick'){
+  if(my.ak===S.k)return h+'<div class="card"><p>✅ Javob yuborildi</p><p class="mu">Natijani kuting…</p></div>';
+  var q=qq();return h+'<div class="card"><p class="mu">Tezroq to‘g‘ri javob bering!</p><h2>'+esc(q.q)+'</h2>'+opts(q.o,'quick')+'</div>';
+ }
+ if(p==='winner'||p==='main'){
+  if(S.winnerId===my.id)return h+'<div class="card"><div class="big">🏆</div><h2>Siz birinchi bo‘ldingiz!</h2><p>Katta ekran oldiga keling.</p></div>';
+  return h+'<div class="card"><p class="mu">Birinchi bo‘ldi</p><h2>🏆 '+esc(S.winnerName)+'</h2>'+(p==='main'?'<div class="big" id="timer">5:00</div><p class="mu">Asosiy test ishlanmoqda…</p>':'')+'</div>';
+ }
+ return h+doneBox();
+}
+function drawQR(){
+ var el=$('qr');if(!el||typeof QRCode==='undefined')return;
+ el.innerHTML='';
+ try{new QRCode(el,{text:location.origin+location.pathname+'?r='+code,width:300,height:300})}catch(e){}
+}
+function tick(){
+ if($('cnt'))$('cnt').textContent=Object.keys(names).length;
+ if($('ac'))$('ac').textContent=nAns();
+ if(S.phase==='main'){
+  var st=isAdmin?S.mainStart:S.ms,left=Math.max(0,MAIN_SEC-Math.floor((Date.now()-st)/1000));
+  if($('timer'))$('timer').textContent=fmt(left);
+  if(left===0&&isAdmin&&!ending){ending=1;put({phase:'done',endAt:Date.now()})}
+ }
+}
+document.addEventListener('click',function(e){
+ var b=e.target.closest('[data-a]');if(!b)return;var a=b.dataset.a,i=+b.dataset.i;
+ if(a==='join'){var n=($('nm').value||'').trim();if(n&&conn&&conn.open){my.name=n;try{localStorage.setItem('kn',n)}catch(x){}conn.send({t:'join',name:n});render()}}
+ else if(a==='quick'){my.ak=S.k;conn.send({t:'ans',k:S.k,c:i});render()}
+ else if(a==='start'||a==='next')put({phase:'quick',k:(S.k||0)+1});
+ else if(a==='startmain'){ending=0;put({phase:'main',mi:0,score:0,mainStart:Date.now()})}
+ else if(a==='main'){
+  var mi=S.mi,sc=(S.score||0)+(i===MAIN[mi].a?1:0);
+  if(mi+1>=MAIN.length)put({phase:'done',score:sc,mi:mi+1,endAt:Date.now()});else put({score:sc,mi:mi+1});
+ }
+ else if(a==='reset')put({phase:'lobby',score:0,mi:0,winnerId:null,winnerName:'',mainStart:0,endAt:0});
+});
+setInterval(tick,500);
+if(isAdmin)hostInit();else playerInit();
+render();
+</script>
+</body>
+</html>
