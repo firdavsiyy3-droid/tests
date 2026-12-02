@@ -19,12 +19,13 @@ button.opt{display:block;width:100%;background:var(--card);color:var(--tx);borde
 button.opt:hover{border-color:var(--ac)}
 input{width:100%;max-width:420px;padding:14px;border-radius:12px;border:2px solid var(--bd);background:var(--card);margin:8px 0}
 #qr{display:inline-block;background:#fff;padding:14px;border-radius:12px;margin:10px 0}
+a{color:var(--ac)}
 </style>
 </head>
 <body>
 <div id="app"><p class="mu">Yuklanmoqda…</p></div>
 <script src="https://cdnjs.cloudflare.com/ajax/libs/qrcodejs/1.0.0/qrcode.min.js"></script>
-<script src="https://cdn.jsdelivr.net/npm/peerjs@1.5.4/dist/peerjs.min.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/mqtt@5.10.1/dist/mqtt.min.js"></script>
 <script>
 // ===== SAVOLLAR (o‘zgartirish mumkin): q = savol, o = variantlar, a = to‘g‘ri javob indeksi =====
 var QUICK=[
@@ -45,9 +46,12 @@ var MAIN=[
  {q:"O‘zbekiston davlat ramzlari qaysilar?",o:["Bayroq, gerb, madhiya","Bayroq va gerb","Gerb va tanga","Madhiya va shior"],a:0}
 ];
 var MAIN_SEC=300;
+// Brokerlar: admin ?admin&b=1 bilan ochsa, ikkinchi brokerga o‘tadi (QR kodga avtomatik qo‘shiladi)
+var BR=['wss://broker.emqx.io:8084/mqtt','wss://broker.hivemq.com:8884/mqtt'];
 // =========================================================================
-var P=new URLSearchParams(location.search),isAdmin=P.has('admin'),code=P.get('r')||'';
-var S={phase:'lobby',k:0},peer,conn,conns={},names={},got={},my={id:'',name:'',ak:-1},last='',ending=0,ready=0,lost=0,err='';
+var P=new URLSearchParams(location.search),isAdmin=P.has('admin'),code=P.get('r')||'',bi=+(P.get('b')||0);
+if(!BR[bi])bi=0;
+var S={phase:'lobby',k:0},cli,names={},got={},my={id:'',name:'',ak:-1},last='',ending=0,ready=0,gotState=0,err='',lastJoin=0,tc=0;
 var $=function(i){return document.getElementById(i)};
 function esc(s){return String(s==null?'':s).replace(/[&<>"']/g,function(c){return{'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]})}
 function fmt(s){return Math.floor(s/60)+':'+String(s%60).padStart(2,'0')}
@@ -55,43 +59,47 @@ function qq(){return QUICK[((S.k||1)-1)%QUICK.length]}
 function opts(l,a){return l.map(function(t,i){return '<button class="opt" data-a="'+a+'" data-i="'+i+'">'+'ABCD'[i]+') '+esc(t)+'</button>'}).join('')}
 function nAns(){return Object.keys(got).filter(function(x){return x.indexOf(S.k+'_')===0}).length}
 
-// ---------- HOST (admin) ----------
-function snap(){return Object.assign({},S,{elapsed:S.mainStart?Math.floor((Date.now()-S.mainStart)/1000):0})}
-function bc(){render();for(var id in conns)if(conns[id].open)conns[id].send({t:'s',s:snap()})}
+// ---------- ALOQA ----------
+function pub(sfx,msg,retain){if(cli&&cli.connected)cli.publish('konst1/'+code+'/'+sfx,JSON.stringify(msg),{retain:!!retain})}
+function connect(onconn,onmsg){
+ if(typeof mqtt==='undefined'){err='Aloqa kutubxonasi yuklanmadi (internetni tekshiring)';render();return}
+ cli=mqtt.connect(BR[bi],{clientId:'k'+Math.random().toString(16).slice(2,10),reconnectPeriod:2000,connectTimeout:8000});
+ cli.on('connect',function(){ready=1;err='';onconn();render()});
+ cli.on('close',function(){ready=0;render()});
+ cli.on('error',function(e){err=(e&&e.message)||'ulanish xatosi';render()});
+ cli.on('message',function(t,m){var d;try{d=JSON.parse(m.toString())}catch(x){return}onmsg(d)});
+}
+
+// ---------- ADMIN ----------
+function snap(){return Object.assign({},S,{elapsed:S.mainStart?Math.floor((Date.now()-S.mainStart)/1000):0,roster:names})}
+function bc(){render();pub('h',snap(),true)}
 function put(o){Object.assign(S,o);bc()}
 function hostInit(){
- code=String(Math.floor(1000+Math.random()*9000));
- peer=new Peer('konst-'+code);
- peer.on('open',function(){ready=1;render()});
- peer.on('error',function(e){if(e.type==='unavailable-id')hostInit();else{err=e.type;render()}});
- peer.on('connection',function(c){
-  conns[c.peer]=c;
-  c.on('data',function(d){
-   if(d.t==='join'){names[c.peer]=String(d.name||'?').slice(0,30);c.send({t:'s',s:snap()});render()}
-   else if(d.t==='ans'&&S.phase==='quick'&&d.k===S.k&&!got[S.k+'_'+c.peer]){
-    got[S.k+'_'+c.peer]=1;
-    if(d.c===qq().a)put({phase:'winner',winnerId:c.peer,winnerName:names[c.peer]||'?'});else render();
-   }
-  });
-  c.on('close',function(){delete conns[c.peer];delete names[c.peer];render()});
+ code=String(Math.floor(100000+Math.random()*900000));
+ connect(function(){cli.subscribe('konst1/'+code+'/p');bc()},function(d){
+  if(d.t==='join'&&d.id){names[d.id]=String(d.name||'?').slice(0,30);bc()}
+  else if(d.t==='ans'&&S.phase==='quick'&&d.k===S.k&&names[d.id]&&!got[S.k+'_'+d.id]){
+   got[S.k+'_'+d.id]=1;
+   if(d.c===qq().a)put({phase:'winner',winnerId:d.id,winnerName:names[d.id]});else render();
+  }
  });
 }
 
-// ---------- PLAYER ----------
+// ---------- ISHTIROKCHI ----------
+function pubJoin(){if(!my.name)return;var n=Date.now();if(n-lastJoin<1500)return;lastJoin=n;pub('p',{t:'join',id:my.id,name:my.name})}
 function playerInit(){
  if(!code)return;
- try{my.name=localStorage.getItem('kn')||''}catch(e){}
- peer=new Peer();
- peer.on('open',function(id){
-  my.id=id;conn=peer.connect('konst-'+code,{reliable:true});
-  conn.on('open',function(){lost=0;if(my.name)conn.send({t:'join',name:my.name});render()});
-  conn.on('data',function(d){if(d.t==='s'){S=d.s;S.ms=Date.now()-(S.elapsed||0)*1000;render()}});
-  conn.on('close',function(){lost=1;render()});
+ try{my.name=localStorage.getItem('kn')||'';my.id=localStorage.getItem('kid')||''}catch(e){}
+ if(!my.id){my.id='u'+Math.random().toString(36).slice(2,10);try{localStorage.setItem('kid',my.id)}catch(e){}}
+ connect(function(){cli.subscribe('konst1/'+code+'/h');pubJoin()},function(d){
+  S=d;gotState=1;S.ms=Date.now()-(d.elapsed||0)*1000;
+  if(my.name&&!(d.roster&&d.roster[my.id]))pubJoin();
+  render();
  });
- peer.on('error',function(e){err=e.type;render()});
+ setTimeout(function(){if(!gotState){render()}},8000);
 }
 
-// ---------- VIEWS ----------
+// ---------- KO‘RINISHLAR ----------
 function render(){
  var h=isAdmin?adminView():playerView();
  if(h===last)return;last=h;$('app').innerHTML=h;
@@ -99,8 +107,8 @@ function render(){
 }
 function adminView(){
  var p=S.phase,h='<h1>🏛️ Konstitutsiya kuni — Blits test</h1>';
- if(err)return h+'<p>Xato: '+esc(err)+'. Sahifani yangilang.</p>';
- if(!ready)return h+'<p class="mu">Ulanmoqda…</p>';
+ if(err&&!ready)return h+'<p>Xato: '+esc(err)+'</p><p class="mu">Boshqa brokerni sinang: <a href="?admin&b='+(1-bi)+'">shu havola</a></p>';
+ if(!ready)return h+'<p class="mu">Ulanmoqda…</p><p class="mu">Uzoq kutilsa: <a href="?admin&b='+(1-bi)+'">boshqa broker</a></p>';
  if(p==='lobby'){
   return h+'<div class="card"><h2>Telefondan QR kodni skanerlang</h2><div id="qr"></div><p class="mu">Xona kodi: <b>'+code+'</b> · Qatnashchilar: <b id="cnt">0</b></p><button data-a="start">Testni boshlash</button></div>';
  }
@@ -124,10 +132,10 @@ function doneBox(){
 function playerView(){
  var p=S.phase,h='<h2>🏛️ Konstitutsiya kuni</h2>';
  if(!code)return h+'<p class="mu">Monitordagi QR kodni skanerlang.</p>';
- if(err)return h+'<p>Ulanib bo‘lmadi ('+esc(err)+'). Sahifani yangilang.</p>';
- if(lost)return h+'<p>Aloqa uzildi. Sahifani yangilang.</p>';
- if(!conn||!conn.open)return h+'<p class="mu">Ulanmoqda…</p>';
+ if(err&&!ready)return h+'<p>Ulanib bo‘lmadi: '+esc(err)+'</p><p class="mu">Mobil internetga o‘tib, sahifani yangilang.</p>';
+ if(!ready)return h+'<p class="mu">Ulanmoqda…</p>';
  if(!my.name)return h+'<div class="card"><p>Ismingizni kiriting</p><input id="nm" maxlength="30" placeholder="Ism Familiya"><br><button data-a="join">Qo‘shilish</button></div>';
+ if(!gotState)return h+'<div class="card"><p>Salom, <b>'+esc(my.name)+'</b>!</p><p class="mu">Admin kutilmoqda… (xona '+esc(code)+')</p><p class="mu">Uzoq kutilsa, QR kodni qayta skanerlang.</p></div>';
  if(p==='lobby')return h+'<div class="card"><p>Salom, <b>'+esc(my.name)+'</b>!</p><p class="mu">Admin testni boshlashini kuting…</p></div>';
  if(p==='quick'){
   if(my.ak===S.k)return h+'<div class="card"><p>✅ Javob yuborildi</p><p class="mu">Natijani kuting…</p></div>';
@@ -142,7 +150,7 @@ function playerView(){
 function drawQR(){
  var el=$('qr');if(!el||typeof QRCode==='undefined')return;
  el.innerHTML='';
- try{new QRCode(el,{text:location.origin+location.pathname+'?r='+code,width:300,height:300})}catch(e){}
+ try{new QRCode(el,{text:location.origin+location.pathname+'?r='+code+(bi?'&b='+bi:''),width:300,height:300})}catch(e){}
 }
 function tick(){
  if($('cnt'))$('cnt').textContent=Object.keys(names).length;
@@ -150,13 +158,16 @@ function tick(){
  if(S.phase==='main'){
   var st=isAdmin?S.mainStart:S.ms,left=Math.max(0,MAIN_SEC-Math.floor((Date.now()-st)/1000));
   if($('timer'))$('timer').textContent=fmt(left);
-  if(left===0&&isAdmin&&!ending){ending=1;put({phase:'done',endAt:Date.now()})}
+  if(isAdmin){
+   if(left===0&&!ending){ending=1;put({phase:'done',endAt:Date.now()})}
+   else if(++tc%20===0)pub('h',snap(),true);
+  }
  }
 }
 document.addEventListener('click',function(e){
  var b=e.target.closest('[data-a]');if(!b)return;var a=b.dataset.a,i=+b.dataset.i;
- if(a==='join'){var n=($('nm').value||'').trim();if(n&&conn&&conn.open){my.name=n;try{localStorage.setItem('kn',n)}catch(x){}conn.send({t:'join',name:n});render()}}
- else if(a==='quick'){my.ak=S.k;conn.send({t:'ans',k:S.k,c:i});render()}
+ if(a==='join'){var n=($('nm').value||'').trim();if(n&&ready){my.name=n;try{localStorage.setItem('kn',n)}catch(x){}pubJoin();render()}}
+ else if(a==='quick'){my.ak=S.k;pub('p',{t:'ans',id:my.id,k:S.k,c:i});render()}
  else if(a==='start'||a==='next')put({phase:'quick',k:(S.k||0)+1});
  else if(a==='startmain'){ending=0;put({phase:'main',mi:0,score:0,mainStart:Date.now()})}
  else if(a==='main'){
